@@ -1,7 +1,7 @@
 (defsystem "cbor-protocol"
   :version "0.1.0"
   :description "CLOS CBOR encode/decode for cl-stack (RFC 8949); same Lisp mapping as json-protocol; implements serdes-protocol :cbor"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("babel" "serdes-protocol")
   :serial t
