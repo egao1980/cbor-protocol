@@ -1,5 +1,5 @@
 (defsystem "cbor-protocol"
-  :version "0.1.0"
+  :version "0.2.0"
   :description "CLOS CBOR encode/decode for cl-stack (RFC 8949); same Lisp mapping as json-protocol; implements serdes-protocol :cbor"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -19,6 +19,7 @@
   :serial t
   :components ((:file "package")
                (:file "codec-test")
+               (:file "hardening-test")
                (:file "serdes-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

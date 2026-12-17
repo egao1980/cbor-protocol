@@ -2,7 +2,7 @@
 
 CLOS **CBOR** encode/decode for [cl-stack](https://github.com/egao1980/cl-stack) (RFC 8949). Same Lisp mapping as [`json-protocol`](https://github.com/egao1980/json-protocol), plus byte strings and tags. Implements [`serdes-protocol`](https://github.com/egao1980/serdes-protocol) `:cbor`.
 
-OCI **0.1.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.1.0`
+OCI **0.2.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.2.0`
 
 ```lisp
 (asdf:load-system "cbor-protocol")   ; nick stack-cbor; registers :cbor
@@ -17,6 +17,22 @@ OCI **0.1.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.1.0`
 | object → equal hash-table | byte string → `(vector (unsigned-byte 8))` |
 | array → vector | tag → `cbor-tag` (2/3 become bignums) |
 | null → `:null` · false → `nil` · true → `t` | indefinite lengths decoded, definite encoded |
+| integer | past 64 bits: tags 2 / 3 both ways |
+| float | half, single and double decoded, Infinity and NaN included |
+
+All of RFC 8949 appendix A decodes except the three unassigned simple values (`tests/fixtures/appendix-a.sexp`).
+
+## Untrusted input
+
+- `decode` refuses arrays, maps and tags nested deeper than `:max-depth` (default `*cbor-max-depth*`, 512; `nil`: no limit) with `cbor-parse-limit-error`. Its `use-value` restart puts a value in place of the too-deep item and goes on.
+- A declared length or count is checked against the bytes left before anything is allocated.
+- Every malformed input is a `cbor-parse-error`; for invalid UTF-8 `cbor-error-cause` holds the original condition.
+
+```lisp
+(handler-bind ((stack-cbor:cbor-parse-limit-error
+                 (lambda (c) (use-value :too-deep c))))
+  (stack-cbor:decode octets :max-depth 64))
+```
 
 ## License
 
