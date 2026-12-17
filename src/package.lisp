@@ -31,6 +31,12 @@
            #:cbor-serdes-backend
            #:make-cbor-serdes-backend
            #:use-cbor-serdes-backend
-           #:install-http-cbor-hooks))
+           #:install-http-cbor-hooks
+           #:cbor-error-cause
+           #:cbor-limit-error
+           #:cbor-parse-limit-error
+           #:cbor-limit-error-limit
+           #:cbor-limit-error-value
+           #:*cbor-max-depth*))
 
 (in-package #:cbor-protocol)

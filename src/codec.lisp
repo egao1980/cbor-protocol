@@ -11,6 +11,35 @@
 (defstruct (cbor-tag (:constructor make-cbor-tag (number value)))
   number value)
 
+(defvar *cbor-max-depth* 512
+  "Deepest array/map/tag nesting DECODE accepts, or NIL for no limit. Past it
+DECODE signals CBOR-PARSE-LIMIT-ERROR. The default, 512, matches
+json-protocol's *JSON-MAX-DEPTH*; with NIL deep input can exhaust the
+control stack.")
+
+(defun %octets-to-integer (octets start end)
+  "Big-endian OCTETS[START,END) as an integer. Halves the run each step, so a
+long run costs far less than a shift per octet (quadratic)."
+  (if (<= (- end start) 64)
+      (let ((n 0))
+        (loop for i from start below end
+              do (setf n (logior (ash n 8) (aref octets i))))
+        n)
+      (let ((mid (+ start (floor (- end start) 2))))
+        (logior (ash (%octets-to-integer octets start mid) (* 8 (- end mid)))
+                (%octets-to-integer octets mid end)))))
+
+(defun %integer-to-octets (n out start end)
+  "Write the non-negative integer N big-endian into OUT[START,END)."
+  (if (<= (- end start) 64)
+      (loop for i from (1- end) downto start
+            for shift from 0 by 8
+            do (setf (aref out i) (ldb (byte 8 shift) n)))
+      (let* ((mid (+ start (floor (- end start) 2)))
+             (low-bits (* 8 (- end mid))))
+        (%integer-to-octets (ash n (- low-bits)) out start mid)
+        (%integer-to-octets (ldb (byte low-bits 0) n) out mid end))))
+
 (defun %u8 (n)
   (make-array n :element-type '(unsigned-byte 8) :fill-pointer 0 :adjustable t))
 
@@ -81,6 +110,14 @@
     (symbol (string-downcase (symbol-name key)))
     (character (string key))))
 
+(defun %write-bignum (buf tag n)
+  "Tag TAG (2: unsigned, 3: negative) over the big-endian octets of N."
+  (let* ((size (ceiling (integer-length n) 8))
+         (octets (make-array size :element-type '(unsigned-byte 8))))
+    (%integer-to-octets n octets 0 size)
+    (%write-uint buf 6 tag)
+    (%write-bytes buf 2 octets)))
+
 (defun encode-value (value buf)
   (cond
     ((eq value :null)
@@ -96,10 +133,10 @@
      (encode-value (cbor-tag-value value) buf))
     ((integerp value)
      (cond
-       ((>= value 0) (%write-uint buf 0 value))
-       ((>= value (- (expt 2 64)))
-        (%write-uint buf 1 (- -1 value)))
-       (t (error 'cbor-encode-error :message "integer out of CBOR range"))))
+       ((<= 0 value #xffffffffffffffff) (%write-uint buf 0 value))
+       ((plusp value) (%write-bignum buf 2 value))
+       ((>= value (- (expt 2 64))) (%write-uint buf 1 (- -1 value)))
+       (t (%write-bignum buf 3 (- -1 value)))))
     ((floatp value)
      (%write-float buf value))
     ((stringp value)
@@ -125,8 +162,9 @@
      (error 'cbor-encode-error
             :message (format nil "cannot encode ~S" (type-of value))))))
 
-(defstruct (%reader (:conc-name %r-) (:constructor %make-reader (octets &optional (index 0))))
-  octets index)
+(defstruct (%reader (:conc-name %r-)
+                    (:constructor %make-reader (octets &optional (index 0) max-depth)))
+  octets index max-depth (depth 0))
 
 (defun %need (reader n)
   (unless (<= (+ (%r-index reader) n) (length (%r-octets reader)))
@@ -137,34 +175,42 @@
   (prog1 (aref (%r-octets reader) (%r-index reader))
     (incf (%r-index reader))))
 
+(defun %peek-byte (reader)
+  (%need reader 1)
+  (aref (%r-octets reader) (%r-index reader)))
+
 (defun %read-be (reader n)
   (%need reader n)
   (let ((v 0))
     (dotimes (i n v)
       (setf v (logior (ash v 8) (%read-byte reader))))))
 
-(defun %read-argument (reader info)
+(defun %read-argument (reader major info)
+  "The argument of an item of MAJOR type: a count, a length or a value, or
+:INDEFINITE for additional info 31, which only majors 2-5 and 7 (break) allow."
   (cond
     ((<= info 23) info)
     ((= info 24) (%read-byte reader))
     ((= info 25) (%read-be reader 2))
     ((= info 26) (%read-be reader 4))
     ((= info 27) (%read-be reader 8))
-    ((= info 31) :indefinite)
+    ((and (= info 31) (member major '(2 3 4 5 7))) :indefinite)
+    ((= info 31)
+     (error 'cbor-parse-error
+            :message (format nil "indefinite length for major type ~D" major)))
     (t (error 'cbor-parse-error :message (format nil "reserved additional info ~D" info)))))
 
 (defun %decode-half (bits)
   (let* ((sign (ldb (byte 1 15) bits))
          (exp (ldb (byte 5 10) bits))
-         (frac (ldb (byte 10 0) bits))
-         (value (cond
-                  ((= exp 0)
-                   (* (expt 2 -14) (/ frac 1024.0d0)))
-                  ((= exp 31)
-                   (error 'cbor-parse-error :message "CBOR half NaN/infinity"))
-                  (t
-                   (* (expt 2 (- exp 15)) (+ 1.0d0 (/ frac 1024.0d0)))))))
-    (if (zerop sign) value (- value))))
+         (frac (ldb (byte 10 0) bits)))
+    (if (= exp 31)
+        ;; Infinity / NaN: the same class as a double with these bits.
+        (%decode-double (logior (ash sign 31) (ash #x7ff 20) (ash frac 10)) 0)
+        (let ((value (if (= exp 0)
+                         (* (expt 2 -14) (/ frac 1024.0d0))
+                         (* (expt 2 (- exp 15)) (+ 1.0d0 (/ frac 1024.0d0))))))
+          (if (zerop sign) value (- value))))))
 
 #+sbcl
 (defun %decode-single (bits)
@@ -206,7 +252,7 @@
               (info (logand b #x1f)))
           (unless (= maj major)
             (error 'cbor-parse-error :message "indefinite chunk type mismatch"))
-          (let ((n (%read-argument reader info)))
+          (let ((n (%read-argument reader maj info)))
             (when (eq n :indefinite)
               (error 'cbor-parse-error :message "nested indefinite bytes"))
             (push (%read-bytes reader n) chunks)))))
@@ -218,15 +264,111 @@
         (incf i (length c))))))
 
 (defun %bytes-to-integer (octets negative)
-  (let ((n 0))
-    (loop for b across octets do (setf n (logior (ash n 8) b)))
+  (let ((n (%octets-to-integer octets 0 (length octets))))
     (if negative (- -1 n) n)))
+
+(defun %utf8 (octets)
+  (handler-case (babel:octets-to-string octets :encoding :utf-8)
+    (babel-encodings:character-decoding-error (e)
+      (error 'cbor-parse-error :message "invalid UTF-8 in text string" :cause e))))
+
+(defun %skip-items (reader count)
+  "Step over COUNT items, or up to a break when COUNT is :INDEFINITE, without
+building them and without recursion: open containers go on a list."
+  (let ((stack (list count)))
+    (loop while stack
+          do (let ((top (first stack)))
+               (if (eql top 0)
+                   (pop stack)
+                   (let ((b (%read-byte reader)))
+                     (cond
+                       ((= b #xff)
+                        (unless (eq top :indefinite)
+                          (error 'cbor-parse-error :message "unexpected break"))
+                        (pop stack))
+                       (t
+                        (unless (eq top :indefinite)
+                          (decf (first stack)))
+                        (let* ((major (ash b -5))
+                               (arg (%read-argument reader major (logand b #x1f))))
+                          (case major
+                            ((2 3)
+                             (if (eq arg :indefinite)
+                                 (push :indefinite stack)
+                                 (progn
+                                   (%need reader arg)
+                                   (incf (%r-index reader) arg))))
+                            (4 (push arg stack))
+                            (5 (push (if (eq arg :indefinite) :indefinite (* 2 arg)) stack))
+                            (6 (push 1 stack))))))))))))
+
+(defun %container (reader items function)
+  "Call FUNCTION to read an array, map or tag of ITEMS items (or :INDEFINITE)
+one level deeper. Past the reader's max depth signal CBOR-PARSE-LIMIT-ERROR,
+with a USE-VALUE restart that skips the item and returns the value."
+  (let ((max (%r-max-depth reader))
+        (depth (1+ (%r-depth reader))))
+    (when (and max (> depth max))
+      (restart-case (error 'cbor-parse-limit-error
+                           :limit :max-depth :value max
+                           :message (format nil "max-depth ~d exceeded" max))
+        (use-value (value)
+          :report "Use a value in place of the item nested too deep."
+          :interactive (lambda ()
+                         (format *query-io* "Value (read with CL:READ): ")
+                         (force-output *query-io*)
+                         (list (read *query-io*)))
+          (%skip-items reader items)
+          (return-from %container value))))
+    (setf (%r-depth reader) depth)
+    (prog1 (funcall function)
+      (setf (%r-depth reader) (1- depth)))))
+
+(defun %read-array (reader arg)
+  (if (eq arg :indefinite)
+      (%container reader :indefinite
+                  (lambda ()
+                    (let ((acc (make-array 8 :adjustable t :fill-pointer 0)))
+                      (loop
+                        (when (= (%peek-byte reader) #xff)
+                          (%read-byte reader)
+                          (return (coerce acc 'simple-vector)))
+                        (vector-push-extend (decode-item reader) acc)))))
+      (progn
+        ;; Every item takes at least one byte: check before allocating.
+        (%need reader arg)
+        (%container reader arg
+                    (lambda ()
+                      (let ((out (make-array arg)))
+                        (dotimes (i arg out)
+                          (setf (aref out i) (decode-item reader)))))))))
+
+(defun %read-map (reader arg)
+  (let ((ht (make-hash-table :test #'equal)))
+    (flet ((one-pair ()
+             (let* ((k (decode-item reader))
+                    (v (decode-item reader)))
+               (setf (gethash k ht) v))))
+      (if (eq arg :indefinite)
+          (%container reader :indefinite
+                      (lambda ()
+                        (loop
+                          (when (= (%peek-byte reader) #xff)
+                            (%read-byte reader)
+                            (return ht))
+                          (one-pair))))
+          (progn
+            (%need reader (* 2 arg))
+            (%container reader (* 2 arg)
+                        (lambda ()
+                          (dotimes (i arg ht)
+                            (one-pair)))))))))
 
 (defun decode-item (reader)
   (let* ((b (%read-byte reader))
          (major (ash b -5))
          (info (logand b #x1f))
-         (arg (%read-argument reader info)))
+         (arg (%read-argument reader major info)))
     (ecase major
       (0 arg)
       (1 (- -1 arg))
@@ -235,45 +377,18 @@
            (%read-indefinite-bytes reader 2)
            (%read-bytes reader arg)))
       (3
-       (babel:octets-to-string
-        (if (eq arg :indefinite)
-            (%read-indefinite-bytes reader 3)
-            (%read-bytes reader arg))
-        :encoding :utf-8))
-      (4
-       (if (eq arg :indefinite)
-           (let ((acc (make-array 8 :adjustable t :fill-pointer 0)))
-             (loop
-               (let ((next (aref (%r-octets reader) (%r-index reader))))
-                 (when (= next #xff)
-                   (%read-byte reader)
-                   (return (coerce acc 'vector)))
-                 (vector-push-extend (decode-item reader) acc))))
-           (let ((out (make-array arg)))
-             (dotimes (i arg out)
-               (setf (aref out i) (decode-item reader))))))
-      (5
-       (let ((ht (make-hash-table :test #'equal)))
-         (flet ((one-pair ()
-                  (let ((k (decode-item reader))
-                        (v (decode-item reader)))
-                    (setf (gethash k ht) v))))
-           (if (eq arg :indefinite)
-               (loop
-                 (let ((next (aref (%r-octets reader) (%r-index reader))))
-                   (when (= next #xff)
-                     (%read-byte reader)
-                     (return ht))
-                   (one-pair)))
-               (progn
-                 (dotimes (i arg) (one-pair))
-                 ht)))))
+       (%utf8 (if (eq arg :indefinite)
+                  (%read-indefinite-bytes reader 3)
+                  (%read-bytes reader arg))))
+      (4 (%read-array reader arg))
+      (5 (%read-map reader arg))
       (6
-       (let ((value (decode-item reader)))
-         (cond
-           ((and (member arg '(2 3)) (%octet-vector-p value))
-            (%bytes-to-integer value (= arg 3)))
-           (t (make-cbor-tag arg value)))))
+       (%container reader 1
+                   (lambda ()
+                     (let ((value (decode-item reader)))
+                       (if (and (member arg '(2 3)) (%octet-vector-p value))
+                           (%bytes-to-integer value (= arg 3))
+                           (make-cbor-tag arg value))))))
       (7
        (cond
          ((eq arg :indefinite)
@@ -295,8 +410,9 @@
     (encode-value value buf)
     (coerce buf '(simple-array (unsigned-byte 8) (*)))))
 
-(defun decode-cbor (octets)
-  (let ((reader (%make-reader octets)))
+(defun decode-cbor (octets &key (max-depth *cbor-max-depth*))
+  (check-type max-depth (or null (integer 0)))
+  (let ((reader (%make-reader octets 0 max-depth)))
     (prog1 (decode-item reader)
       (unless (= (%r-index reader) (length octets))
         (error 'cbor-parse-error :message "trailing CBOR bytes")))))

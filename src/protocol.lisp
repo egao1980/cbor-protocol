@@ -49,9 +49,10 @@
         (progn (write-sequence octets stream) (values))
         octets)))
 
-(defmethod backend-decode ((backend native-cbor-backend) source &key)
+(defmethod backend-decode ((backend native-cbor-backend) source
+                           &key (max-depth *cbor-max-depth*))
   (declare (ignore backend))
-  (decode-cbor (%source-octets source)))
+  (decode-cbor (%source-octets source) :max-depth max-depth))
 
 (defun use-cbor-backend ()
   (setf *cbor-backend* (make-cbor-backend)))
@@ -61,16 +62,21 @@
     (error 'cbor-encode-error :message "*cbor-backend* is unbound — load cbor-protocol"))
   (backend-encode *cbor-backend* value :stream stream))
 
-(defun decode (source &key)
+(defun decode (source &key (max-depth *cbor-max-depth*))
+  "Decode SOURCE (octet vector or binary stream). Arrays, maps and tags
+nested deeper than MAX-DEPTH (default *CBOR-MAX-DEPTH*, 512; NIL: no limit)
+signal CBOR-PARSE-LIMIT-ERROR. A declared length is checked against the
+bytes left before anything is allocated. Every malformed input is a
+CBOR-PARSE-ERROR."
   (unless *cbor-backend*
     (error 'cbor-parse-error :message "*cbor-backend* is unbound — load cbor-protocol"))
-  (backend-decode *cbor-backend* source))
+  (backend-decode *cbor-backend* source :max-depth max-depth))
 
 (defun encode-to-octets (value &key)
   (encode value))
 
-(defun decode-octets (octets &key)
-  (decode octets))
+(defun decode-octets (octets &key (max-depth *cbor-max-depth*))
+  (decode octets :max-depth max-depth))
 
 (defun install-http-cbor-hooks ()
   "If http-protocol is loaded, register :cbor data (de)serializers."
