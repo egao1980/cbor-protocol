@@ -18,7 +18,7 @@ OCI **0.2.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.2.0`
 | array → vector | tag → `cbor-tag` (2/3 become bignums) |
 | null → `:null` · false → `nil` · true → `t` | indefinite lengths decoded, definite encoded |
 | integer | past 64 bits: tags 2 / 3 both ways |
-| float | half, single and double decoded, Infinity and NaN included |
+| float | half, single and double decoded; single and double encoded; Infinity, NaN (payload kept) and denormals, on every implementation ([float-features](https://codeberg.org/shinmera/float-features)) |
 
 All of RFC 8949 appendix A decodes except the three unassigned simple values (`tests/fixtures/appendix-a.sexp`).
 

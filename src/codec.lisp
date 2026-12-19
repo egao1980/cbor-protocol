@@ -72,25 +72,18 @@ long run costs far less than a shift per octet (quadratic)."
   (%write-uint buf major (length octets))
   (loop for b across octets do (%push buf b)))
 
-#+sbcl
 (defun %write-float (buf value)
+  "VALUE as a CBOR single (a SINGLE-FLOAT) or double (any other float),
+NaN payloads kept. float-features: the same path on every implementation."
   (if (typep value 'single-float)
-      (let ((bits (sb-kernel:single-float-bits value)))
+      (let ((bits (float-features:single-float-bits value)))
         (%push buf (logior (ash 7 5) 26))
         (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) (logand bits #xffffffff)))))
-      (let ((hi (sb-kernel:double-float-high-bits (float value 1.0d0)))
-            (lo (sb-kernel:double-float-low-bits (float value 1.0d0))))
+              do (%push buf (ldb (byte 8 shift) bits))))
+      (let ((bits (float-features:double-float-bits (float value 1.0d0))))
         (%push buf (logior (ash 7 5) 27))
-        (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) (logand hi #xffffffff))))
-        (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) lo))))))
-
-#-sbcl
-(defun %write-float (buf value)
-  (declare (ignore buf value))
-  (error 'cbor-encode-error :message "CBOR float encode requires SBCL in 0.1.0"))
+        (loop for shift from 56 downto 0 by 8
+              do (%push buf (ldb (byte 8 shift) bits))))))
 
 (defun %alist-p (value)
   (and (consp value)
@@ -212,28 +205,20 @@ long run costs far less than a shift per octet (quadratic)."
                          (* (expt 2 (- exp 15)) (+ 1.0d0 (/ frac 1024.0d0))))))
           (if (zerop sign) value (- value))))))
 
-#+sbcl
+(defmacro %with-float-traps-masked (&body body)
+  "BODY with the float traps masked: infinities and NaNs are values."
+  `(float-features:with-float-traps-masked
+       (:overflow :underflow :inexact :invalid :divide-by-zero)
+     ,@body))
+
 (defun %decode-single (bits)
-  (sb-kernel:make-single-float (if (> bits #x7fffffff)
-                                   (- bits (ash 1 32))
-                                   bits)))
+  "The single float of BITS, NaN payloads kept."
+  (%with-float-traps-masked (float-features:bits-single-float bits)))
 
-#+sbcl
 (defun %decode-double (hi lo)
-  (sb-kernel:make-double-float (if (> hi #x7fffffff)
-                                   (- hi (ash 1 32))
-                                   hi)
-                               lo))
-
-#-sbcl
-(defun %decode-single (bits)
-  (declare (ignore bits))
-  (error 'cbor-parse-error :message "CBOR float decode requires SBCL in 0.1.0"))
-
-#-sbcl
-(defun %decode-double (hi lo)
-  (declare (ignore hi lo))
-  (error 'cbor-parse-error :message "CBOR float decode requires SBCL in 0.1.0"))
+  "The double float of the 64 bits HI:LO, NaN payloads kept."
+  (%with-float-traps-masked
+   (float-features:bits-double-float (logior (ash hi 32) lo))))
 
 (defun %read-bytes (reader n)
   (%need reader n)

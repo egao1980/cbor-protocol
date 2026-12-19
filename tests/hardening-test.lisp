@@ -29,8 +29,8 @@ less than BYTES (SBCL; elsewhere T), and whether it took less than SECONDS."
 
 (defun %float-kind (x)
   (cond ((not (floatp x)) nil)
-        (#+sbcl (sb-ext:float-nan-p x) #-sbcl (/= x x) :nan)
-        ((> (abs x) most-positive-double-float) (if (plusp x) :inf :-inf))
+        ((float-features:float-nan-p x) :nan)
+        ((float-features:float-infinity-p x) (if (plusp x) :inf :-inf))
         (t nil)))
 
 (defun %expected= (expected actual)
@@ -142,6 +142,21 @@ less than BYTES (SBCL; elsewhere T), and whether it took less than SECONDS."
   (ok (eq :inf (%float-kind (decode (%hex "f97c00")))))
   (ok (eq :-inf (%float-kind (decode (%hex "f9fc00")))))
   (ok (eq :nan (%float-kind (decode (%hex "f97e00"))))))
+
+(deftest float-encode-round-trips
+  ;; RFC 8949 appendix A single and double vectors (infinities, NaN, extremes)
+  ;; decode and encode back to the same bytes; half floats decode to doubles.
+  (loop for (hex) in (%appendix-a)
+        when (member (subseq hex 0 2) '("fa" "fb") :test #'string=)
+          do (ok (equalp (%hex hex) (encode (decode (%hex hex)))) hex))
+  (ok (equalp (%hex "fb7ff0000000000000") (encode (decode (%hex "f97c00"))))
+      "half +infinity encodes as a double")
+  (ok (equalp (%hex "fa00000001") (encode (decode (%hex "fa00000001"))))
+      "single denormal")
+  (ok (equalp (%hex "fb0000000000000001") (encode (decode (%hex "fb0000000000000001"))))
+      "double denormal")
+  (ok (equalp (%hex "fbfff8000000000001") (encode (decode (%hex "fbfff8000000000001"))))
+      "NaN sign and payload kept"))
 
 (deftest bignums
   (dolist (n (list (expt 2 64) (1- (expt 2 200)) (- (expt 2 64)) (- -1 (expt 2 64))
