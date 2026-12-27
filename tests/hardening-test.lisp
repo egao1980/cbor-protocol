@@ -58,13 +58,18 @@ less than BYTES (SBCL; elsewhere T), and whether it took less than SECONDS."
     (t (eq expected actual))))
 
 (defun %appendix-a ()
-  (with-open-file (in (asdf:system-relative-pathname "cbor-protocol" "tests/fixtures/appendix-a.sexp")
-                      :external-format :utf-8)
-    (let ((*read-eval* nil)
-          (*package* (find-package '#:cbor-protocol/tests)))
-      (loop for row = (read in nil)
-            while row
-            collect row))))
+  ;; decoded here: ABCL's :UTF-8 file streams garble a code point past U+FFFF
+  (let ((text (with-open-file (in (asdf:system-relative-pathname "cbor-protocol" "tests/fixtures/appendix-a.sexp")
+                                  :element-type '(unsigned-byte 8))
+                (let ((octets (make-array (file-length in) :element-type '(unsigned-byte 8))))
+                  (read-sequence octets in)
+                  (encoding-protocol:decode-octets octets :encoding :utf-8)))))
+    (with-input-from-string (in text)
+      (let ((*read-eval* nil)
+            (*package* (find-package '#:cbor-protocol/tests)))
+        (loop for row = (read in nil)
+              while row
+              collect row)))))
 
 (deftest rfc8949-appendix-a-table
   (let ((rows (%appendix-a))
