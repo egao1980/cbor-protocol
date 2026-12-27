@@ -2,7 +2,7 @@
 
 CLOS **CBOR** encode/decode for [cl-stack](https://github.com/egao1980/cl-stack) (RFC 8949). Same Lisp mapping as [`json-protocol`](https://github.com/egao1980/json-protocol), plus byte strings and tags. Implements [`serdes-protocol`](https://github.com/egao1980/serdes-protocol) `:cbor`.
 
-OCI **0.2.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.2.0`
+OCI **0.2.1** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.2.1`
 
 ```lisp
 (asdf:load-system "cbor-protocol")   ; nick stack-cbor; registers :cbor
@@ -18,7 +18,7 @@ OCI **0.2.0** — `ghcr.io/egao1980/cl-systems/cbor-protocol:0.2.0`
 | array → vector | tag → `cbor-tag` (2/3 become bignums) |
 | null → `:null` · false → `nil` · true → `t` | indefinite lengths decoded, definite encoded |
 | integer | past 64 bits: tags 2 / 3 both ways |
-| float | half, single and double decoded, Infinity and NaN included |
+| float | half, single and double decoded, single and double encoded, with `-0.0`, infinities and NaN payloads; the same on SBCL, CCL and ABCL |
 
 All of RFC 8949 appendix A decodes except the three unassigned simple values (`tests/fixtures/appendix-a.sexp`).
 
