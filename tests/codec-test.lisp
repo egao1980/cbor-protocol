@@ -51,6 +51,20 @@
   (ok (%lisp= (make-hash-table :test #'equal) (decode (%hex "a0"))))
   (ok (equalp (%hex "a0") (encode (make-hash-table :test #'equal)))))
 
+;;; #11: a code point past U+FFFF is two characters on ABCL.
+(deftest text-past-the-bmp
+  (dolist (row '((#x10151 "64f0908591") (#x1F600 "64f09f9880") (#x10FFFF "64f48fbfbf")
+                 (#xFFFF "63efbfbf") (#x20AC "63e282ac")))
+    (destructuring-bind (code-point hex) row
+      (let ((string (encoding-protocol:code-point-string code-point)))
+        (ok (equalp (%hex hex) (encode string)) hex)
+        (ok (equal string (decode (%hex hex))) hex)))))
+
+(deftest text-with-no-utf-8-form
+  (handler-case (progn (encode (string (code-char #xD800))) (ok nil "half a surrogate pair is no text"))
+    (cbor-encode-error (e)
+      (ok (typep (cbor-error-cause e) 'encoding-protocol:encoding-error)))))
+
 (deftest map-roundtrip
   (let ((ht (make-hash-table :test #'equal)))
     (setf (gethash "a" ht) 1

@@ -107,6 +107,13 @@ long run costs far less than a shift per octet (quadratic)."
     (%write-uint buf 6 tag)
     (%write-bytes buf 2 octets)))
 
+;;; Text goes through encoding-protocol: ABCL holds a code point past U+FFFF as
+;;; two characters, which Babel writes and reads wrong (#11).
+(defun %utf8-octets (string)
+  (handler-case (encoding-protocol:encode string :encoding :utf-8)
+    (encoding-protocol:encoding-error (e)
+      (error 'cbor-encode-error :message "a string with no UTF-8 form" :cause e))))
+
 (defun encode-value (value buf)
   (cond
     ((eq value :null)
@@ -129,7 +136,7 @@ long run costs far less than a shift per octet (quadratic)."
     ((floatp value)
      (%write-float buf value))
     ((stringp value)
-     (%write-bytes buf 3 (babel:string-to-octets value :encoding :utf-8)))
+     (%write-bytes buf 3 (%utf8-octets value)))
     ((%octet-vector-p value)
      (%write-bytes buf 2 value))
     ((hash-table-p value)
@@ -222,8 +229,8 @@ long run costs far less than a shift per octet (quadratic)."
     (if negative (- -1 n) n)))
 
 (defun %utf8 (octets)
-  (handler-case (babel:octets-to-string octets :encoding :utf-8)
-    (babel-encodings:character-decoding-error (e)
+  (handler-case (encoding-protocol:decode-octets octets :encoding :utf-8)
+    (encoding-protocol:encoding-error (e)
       (error 'cbor-parse-error :message "invalid UTF-8 in text string" :cause e))))
 
 (defun %skip-items (reader count)
