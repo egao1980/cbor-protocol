@@ -72,25 +72,14 @@ long run costs far less than a shift per octet (quadratic)."
   (%write-uint buf major (length octets))
   (loop for b across octets do (%push buf b)))
 
-#+sbcl
 (defun %write-float (buf value)
-  (if (typep value 'single-float)
-      (let ((bits (sb-kernel:single-float-bits value)))
-        (%push buf (logior (ash 7 5) 26))
-        (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) (logand bits #xffffffff)))))
-      (let ((hi (sb-kernel:double-float-high-bits (float value 1.0d0)))
-            (lo (sb-kernel:double-float-low-bits (float value 1.0d0))))
-        (%push buf (logior (ash 7 5) 27))
-        (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) (logand hi #xffffffff))))
-        (loop for shift from 24 downto 0 by 8
-              do (%push buf (ldb (byte 8 shift) lo))))))
-
-#-sbcl
-(defun %write-float (buf value)
-  (declare (ignore buf value))
-  (error 'cbor-encode-error :message "CBOR float encode requires SBCL in 0.1.0"))
+  "VALUE as a single (additional info 26) or a double (27), NaN payload kept."
+  (multiple-value-bind (info size)
+      (if (typep value 'single-float) (values 26 32) (values 27 64))
+    (%push buf (logior (ash 7 5) info))
+    (let ((bits (binary-protocol:float-bits value size)))
+      (loop for shift from (- size 8) downto 0 by 8
+            do (%push buf (ldb (byte 8 shift) bits))))))
 
 (defun %alist-p (value)
   (and (consp value)
@@ -199,41 +188,6 @@ long run costs far less than a shift per octet (quadratic)."
      (error 'cbor-parse-error
             :message (format nil "indefinite length for major type ~D" major)))
     (t (error 'cbor-parse-error :message (format nil "reserved additional info ~D" info)))))
-
-(defun %decode-half (bits)
-  (let* ((sign (ldb (byte 1 15) bits))
-         (exp (ldb (byte 5 10) bits))
-         (frac (ldb (byte 10 0) bits)))
-    (if (= exp 31)
-        ;; Infinity / NaN: the same class as a double with these bits.
-        (%decode-double (logior (ash sign 31) (ash #x7ff 20) (ash frac 10)) 0)
-        (let ((value (if (= exp 0)
-                         (* (expt 2 -14) (/ frac 1024.0d0))
-                         (* (expt 2 (- exp 15)) (+ 1.0d0 (/ frac 1024.0d0))))))
-          (if (zerop sign) value (- value))))))
-
-#+sbcl
-(defun %decode-single (bits)
-  (sb-kernel:make-single-float (if (> bits #x7fffffff)
-                                   (- bits (ash 1 32))
-                                   bits)))
-
-#+sbcl
-(defun %decode-double (hi lo)
-  (sb-kernel:make-double-float (if (> hi #x7fffffff)
-                                   (- hi (ash 1 32))
-                                   hi)
-                               lo))
-
-#-sbcl
-(defun %decode-single (bits)
-  (declare (ignore bits))
-  (error 'cbor-parse-error :message "CBOR float decode requires SBCL in 0.1.0"))
-
-#-sbcl
-(defun %decode-double (hi lo)
-  (declare (ignore hi lo))
-  (error 'cbor-parse-error :message "CBOR float decode requires SBCL in 0.1.0"))
 
 (defun %read-bytes (reader n)
   (%need reader n)
@@ -397,10 +351,9 @@ with a USE-VALUE restart that skips the item and returns the value."
          ((= info 21) t)
          ((= info 22) :null)
          ((= info 23) :undefined)
-         ((= info 25) (%decode-half arg))
-         ((= info 26) (%decode-single arg))
-         ((= info 27)
-          (%decode-double (ldb (byte 32 32) arg) (ldb (byte 32 0) arg)))
+         ((= info 25) (binary-protocol:bits-float arg 16))
+         ((= info 26) (binary-protocol:bits-float arg 32))
+         ((= info 27) (binary-protocol:bits-float arg 64))
          ((<= info 24)
           (error 'cbor-parse-error :message (format nil "unassigned simple ~D" arg)))
          (t (error 'cbor-parse-error :message (format nil "reserved simple ~D" info))))))))

@@ -143,6 +143,36 @@ less than BYTES (SBCL; elsewhere T), and whether it took less than SECONDS."
   (ok (eq :-inf (%float-kind (decode (%hex "f9fc00")))))
   (ok (eq :nan (%float-kind (decode (%hex "f97e00"))))))
 
+;;; #9: the same bytes on every implementation: RFC 8949 appendix A, extremes,
+;;; subnormals and NaN payloads.
+(deftest-parametrize float-bytes
+    ((hex size)
+     :rows '(("fa47c35000" 32) ("fa80000000" 32) ("fa00000001" 32) ("fa7f7fffff" 32)
+             ("fa7f800000" 32) ("faff800000" 32) ("fa7fc00000" 32) ("faffc12345" 32)
+             ("fa7f800001" 32)
+             ("fb3ff199999999999a" 64) ("fbc010666666666666" 64)
+             ("fb8000000000000000" 64) ("fb0000000000000001" 64)
+             ("fb7e37e43c8800759c" 64) ("fb7fefffffffffffff" 64)
+             ("fb7ff0000000000000" 64) ("fbfff0000000000000" 64)
+             ("fb7ff8000000000000" 64) ("fbfff8000012345678" 64)
+             ("fb7ff0000000000001" 64)))
+  (let ((x (decode (%hex hex))))
+    (ok (typep x (if (= size 32) 'single-float 'double-float)))
+    (ok (= (parse-integer hex :start 2 :radix 16) (float-bits x size)) "the value")
+    (ok (equalp (%hex hex) (encode x)) "the bytes again")))
+
+(deftest-parametrize half-float-values
+    ((hex expected)
+     :rows '(("f90000" 0) ("f98000" #x8000000000000000) ("f93c00" #x3ff0000000000000)
+             ("f93e00" #x3ff8000000000000) ("f97bff" #x40effc0000000000)
+             ("f90001" #x3e70000000000000) ("f983ff" #xbf0ff80000000000)
+             ("f90400" #x3f10000000000000) ("f9c400" #xc010000000000000)
+             ("f97c00" #x7ff0000000000000) ("f9fc00" #xfff0000000000000)
+             ("f97e00" #x7ff8000000000000) ("f9fe01" #xfff8040000000000)))
+  (let ((x (decode (%hex hex))))
+    (ok (typep x 'double-float))
+    (ok (= expected (float-bits x 64)) (format nil "~(~X~)" (float-bits x 64)))))
+
 (deftest bignums
   (dolist (n (list (expt 2 64) (1- (expt 2 200)) (- (expt 2 64)) (- -1 (expt 2 64))
                    (- (expt 2 300))))
